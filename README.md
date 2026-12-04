@@ -139,24 +139,45 @@ Katalog otomatis menggunakan daftar now playing/upcoming TMDB Indonesia, tanpa t
 
 
 
-## Deploy ke Portainer (Docker Standalone)
+## Production dengan Docker Compose
 
-File `Dockerfile` membangun aplikasi di Linux. `.dockerignore` mengecualikan `.env`, database lokal, dan hasil build Windows. `compose.standalone.yaml` adalah template **instalasi baru** aplikasi + PostgreSQL 18; Compose lokal `compose.yaml` tetap khusus development. Image berisi Prisma CLI agar migrasi bisa dijalankan sebelum server menerima request. `/api/health` menguji koneksi database tanpa menampilkan kredensial.
+Gunakan `compose.standalone.yaml` untuk Compose production. File ini mengambil image `ghcr.io/hoseajavier/gravity:latest` yang sudah diuji GitHub Actions, tanpa build di server/laptop. File `compose.yaml` tetap khusus database development. `compose.portainer.yaml` khusus Swarm, bukan untuk deployment Compose.
 
-1. Buat repository GitHub kosong bernama `gravity` (private jika diinginkan). Push source proyek; jangan unggah `.env` atau `.local`. Cabang yang digunakan: `main`.
-2. Portainer: pilih environment **Docker Standalone**, buka **Stacks > Add stack > Repository**. Isi URL repository, reference `refs/heads/main`, dan Compose path `compose.standalone.yaml`. Repository private memerlukan autentikasi Git yang diisi langsung di Portainer. Git build context harus mencakup root repository.
-3. Masukkan variabel dari `.env.production.example` melalui bagian environment Portainer. Isi Google OAuth dan TMDB di sana, bukan di Git. Gunakan password PostgreSQL acak hex/alphanumeric agar aman disisipkan dalam URL koneksi. Isi salah satu kredensial TMDB.
-4. Atur `AUTH_URL` menjadi origin HTTPS aplikasi. Pada Google Cloud, tambahkan authorized JavaScript origin yang sama dan redirect URI `https://DOMAIN/api/auth/callback/google`.
-5. Template mengikat port aplikasi ke `127.0.0.1:3000`, untuk reverse proxy pada host server. Jika reverse proxy berada dalam container, hubungkan app dan proxy ke network Docker yang sama dan arahkan proxy ke service app port 3000; sesuaikan stack dengan network server. Untuk akses langsung lewat IP, pengikatan host dapat diubah melalui `APP_BIND_ADDRESS`, tetapi Google OAuth production memerlukan konfigurasi domain/HTTPS yang sesuai.
-6. Deploy stack. Saat start, app menjalankan `prisma migrate deploy` lalu seed bioskop Jakarta yang idempotent (`SEED_DATABASE=true`), dan membuka port 3000. Setelah bootstrap, `SEED_DATABASE` dapat diubah menjadi `false`. Volume PostgreSQL menyimpan data lintas restart/redeploy.
-7. Verifikasi log app dan status healthy, katalog, login Google, serta booking. Data PostgreSQL lokal di laptop **tidak otomatis berpindah** ke server.
+Jalankan dari terminal/SSH server Docker. Compose bisa berjalan pada node yang juga tergabung dalam Swarm, tanpa keluar dari Swarm atau menghentikan aplikasi lain. Deployment melalui menu Stacks pada environment Portainer Swarm tetap memakai Swarm; mengganti compose path tidak mengubah jenis deployment. Container Compose dapat dilihat melalui menu Containers di Portainer.
 
-Untuk update source berbasis `build:`, pull perubahan Git lalu pilih rebuild image di Portainer (bukan hanya pull image registry). Jika instalasi Portainer tidak mendukung build dari repository, build image di server dari checkout Git menggunakan `docker build -t gravity-cinema:TAG .`, lalu gunakan image tersebut pada stack dan hapus bagian `build`. Docker Swarm memerlukan image yang sudah dibangun dan tersedia di registry; template ini ditujukan untuk Docker Standalone.
+Untuk **instalasi baru yang dipastikan belum punya data/layanan Gravity**:
 
-**Jika sudah ada database/stack Gravity di server:** gunakan konfigurasi service dan volume database yang sudah ada, jangan menggantinya dengan volume baru dari template. Backup database sebelum migrasi. Pakai hostname service database dalam `DATABASE_URL`; `localhost` dalam container menunjuk container aplikasi, bukan PostgreSQL di laptop/server lain. Jangan menjalankan `prisma migrate reset` atau menghapus volume saat update.
+```bash
+git clone https://github.com/hoseajavier/gravity.git
+cd gravity
+cp .env.production.example .env.production
+# Isi .env.production langsung di server sebelum menjalankan perintah berikut.
+docker compose --env-file .env.production -p gravity-compose -f compose.standalone.yaml pull
+docker compose --env-file .env.production -p gravity-compose -f compose.standalone.yaml up -d --wait
+docker compose --env-file .env.production -p gravity-compose -f compose.standalone.yaml ps
+curl --fail http://127.0.0.1:3000/api/health
+```
 
-Referensi: https://docs.portainer.io/user/docker/stacks/add dan https://docs.portainer.io/user/docker/stacks/edit
+Jika package GHCR private, login registry dari server menggunakan `docker login ghcr.io -u hoseajavier` dan token dengan `read:packages` pada prompt password. Jangan menulis token pada command atau repository. Kredensial registry di UI Portainer tidak otomatis menjadi login CLI SSH.
 
+Isi environment Google OAuth, TMDB, AUTH_SECRET, AUTH_URL HTTPS dan POSTGRES_PASSWORD yang URL-safe. Port aplikasi default hanya `127.0.0.1:3000` untuk reverse proxy di host. Proxy dalam container memerlukan shared Docker network yang sesuai. Google Cloud harus mengizinkan origin domain dan redirect `https://DOMAIN/api/auth/callback/google`. PostgreSQL tidak diekspos ke port host. Startup app menunggu database, menjalankan migrasi, dan seed Jakarta jika SEED_DATABASE=true. Health endpoint memeriksa database tanpa menampilkan informasi rahasia.
+
+### Memindahkan Gravity dari Swarm ke Compose
+
+Periksa dulu task postgres, node penyimpanan, nama volume nyata, versi PostgreSQL, kredensial lama, serta reverse proxy/network. Backup database yang sudah berjalan. Jangan menghapus volume atau keluar dari Swarm. Jangan menjalankan dua PostgreSQL pada volume yang sama.
+
+Setelah layanan Gravity lama dihentikan secara terencana dan volume PostgreSQL 18 yang tepat sudah diverifikasi, isi POSTGRES_VOLUME di `.env.production`, pertahankan POSTGRES_PASSWORD dan AUTH_SECRET lama, lalu gunakan override volume eksternal:
+
+```bash
+docker compose --env-file .env.production -p gravity-compose -f compose.standalone.yaml -f compose.existing-volume.yaml pull
+docker compose --env-file .env.production -p gravity-compose -f compose.standalone.yaml -f compose.existing-volume.yaml up -d --wait
+```
+
+Jalankan pada node yang menyimpan volume tersebut. Override akan gagal jika nama volume tidak ada, sehingga tidak membuat database kosong diam-diam. Nama volume belum boleh ditebak dari nama stack. Pastikan port tidak lagi dipakai service Gravity lama sebelum menyalakan app Compose.
+
+Untuk update berikutnya: `git pull --ff-only`, lalu ulangi `pull` dan `up -d --wait` dengan kombinasi file yang sama. Jangan memakai `down -v` untuk update. Perpindahan Compose tidak otomatis mengubah PostgreSQL lokal laptop atau menyalin datanya ke server.
+
+Referensi: https://docs.docker.com/engine/swarm/stack-deploy/ dan https://docs.docker.com/reference/compose-file/volumes/
 
 ## Portainer Docker Swarm
 

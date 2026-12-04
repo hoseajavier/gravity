@@ -1,11 +1,8 @@
-# Fresh deployment on Docker Standalone. Portainer Git repository build context: repo root.
+# Docker Compose production. Run with docker compose -p gravity-compose -f compose.standalone.yaml.
 # For an existing stack, keep its database service, image major version and volume unchanged.
 services:
   app:
-    image: gravity-cinema:${IMAGE_TAG:-local}
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: ghcr.io/hoseajavier/gravity:${IMAGE_TAG:-latest}
     restart: unless-stopped
     init: true
     depends_on:
@@ -28,7 +25,7 @@ services:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 10s
-      start_period: 120s
+      start_period: 180s
       retries: 3
   postgres:
     image: postgres:18
