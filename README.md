@@ -141,10 +141,10 @@ Katalog otomatis menggunakan daftar now playing/upcoming TMDB Indonesia, tanpa t
 
 ## Deploy ke Portainer (Docker Standalone)
 
-File `Dockerfile` membangun aplikasi di Linux. `.dockerignore` mengecualikan `.env`, database lokal, dan hasil build Windows. `compose.portainer.yaml` adalah template **instalasi baru** aplikasi + PostgreSQL 18; Compose lokal `compose.yaml` tetap khusus development. Image berisi Prisma CLI agar migrasi bisa dijalankan sebelum server menerima request. `/api/health` menguji koneksi database tanpa menampilkan kredensial.
+File `Dockerfile` membangun aplikasi di Linux. `.dockerignore` mengecualikan `.env`, database lokal, dan hasil build Windows. `compose.standalone.yaml` adalah template **instalasi baru** aplikasi + PostgreSQL 18; Compose lokal `compose.yaml` tetap khusus development. Image berisi Prisma CLI agar migrasi bisa dijalankan sebelum server menerima request. `/api/health` menguji koneksi database tanpa menampilkan kredensial.
 
 1. Buat repository GitHub kosong bernama `gravity` (private jika diinginkan). Push source proyek; jangan unggah `.env` atau `.local`. Cabang yang digunakan: `main`.
-2. Portainer: pilih environment **Docker Standalone**, buka **Stacks > Add stack > Repository**. Isi URL repository, reference `refs/heads/main`, dan Compose path `compose.portainer.yaml`. Repository private memerlukan autentikasi Git yang diisi langsung di Portainer. Git build context harus mencakup root repository.
+2. Portainer: pilih environment **Docker Standalone**, buka **Stacks > Add stack > Repository**. Isi URL repository, reference `refs/heads/main`, dan Compose path `compose.standalone.yaml`. Repository private memerlukan autentikasi Git yang diisi langsung di Portainer. Git build context harus mencakup root repository.
 3. Masukkan variabel dari `.env.production.example` melalui bagian environment Portainer. Isi Google OAuth dan TMDB di sana, bukan di Git. Gunakan password PostgreSQL acak hex/alphanumeric agar aman disisipkan dalam URL koneksi. Isi salah satu kredensial TMDB.
 4. Atur `AUTH_URL` menjadi origin HTTPS aplikasi. Pada Google Cloud, tambahkan authorized JavaScript origin yang sama dan redirect URI `https://DOMAIN/api/auth/callback/google`.
 5. Template mengikat port aplikasi ke `127.0.0.1:3000`, untuk reverse proxy pada host server. Jika reverse proxy berada dalam container, hubungkan app dan proxy ke network Docker yang sama dan arahkan proxy ke service app port 3000; sesuaikan stack dengan network server. Untuk akses langsung lewat IP, pengikatan host dapat diubah melalui `APP_BIND_ADDRESS`, tetapi Google OAuth production memerlukan konfigurasi domain/HTTPS yang sesuai.
@@ -156,3 +156,16 @@ Untuk update source berbasis `build:`, pull perubahan Git lalu pilih rebuild ima
 **Jika sudah ada database/stack Gravity di server:** gunakan konfigurasi service dan volume database yang sudah ada, jangan menggantinya dengan volume baru dari template. Backup database sebelum migrasi. Pakai hostname service database dalam `DATABASE_URL`; `localhost` dalam container menunjuk container aplikasi, bukan PostgreSQL di laptop/server lain. Jangan menjalankan `prisma migrate reset` atau menghapus volume saat update.
 
 Referensi: https://docs.portainer.io/user/docker/stacks/add dan https://docs.portainer.io/user/docker/stacks/edit
+
+
+## Portainer Docker Swarm
+
+`compose.portainer.yaml` sekarang khusus Swarm; template Standalone dipindah ke `compose.standalone.yaml`. Swarm tidak membangun image dari `build:` dan tidak menunggu `depends_on`. Entrypoint aplikasi menunggu PostgreSQL siap sebelum migrasi dan seed.
+
+Setiap push main menjalankan GitHub Actions **Build and publish Gravity image**. Workflow membangun image tanpa kredensial production, menguji migrasi/seed/health endpoint dengan PostgreSQL sementara, lalu menerbitkan `ghcr.io/hoseajavier/gravity:latest` dan tag commit SHA. Tunggu workflow hijau sebelum redeploy.
+
+Di Portainer, pertahankan compose path `compose.portainer.yaml`, isi environment dari `.env.production.example` (gunakan `IMAGE_TAG=latest`), lalu pull Git dan redeploy. Paket GHCR bisa private meski repository public. Untuk paket private, tambahkan registry `ghcr.io` di Portainer dengan username GitHub dan token `read:packages`, lalu pilih registry itu saat deploy; isi token langsung di Portainer. Alternatifnya, pemilik dapat memilih menjadikan package image public melalui GitHub Package settings.
+
+Swarm membuka `APP_PORT` melalui routing mesh di server; atur firewall dan reverse proxy sesuai domain. Google OAuth production tetap memerlukan domain/HTTPS dan callback `/api/auth/callback/google`. Tidak ada publish port PostgreSQL ke host.
+
+Database memakai volume lokal pada manager. Untuk cluster multi-manager, pin service postgres ke satu node penyimpanan tertentu sebelum dipakai menyimpan data; jangan biarkan postgres berpindah node yang tidak memiliki volume yang sama. Volume dan service database lama tetap dipertahankan saat update stack. Update app memakai satu replika dan stop-first agar migrasi selesai sebelum versi baru menerima request.
