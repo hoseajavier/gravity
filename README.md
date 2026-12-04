@@ -190,3 +190,10 @@ Di Portainer, pertahankan compose path `compose.portainer.yaml`, isi environment
 Swarm membuka `APP_PORT` melalui routing mesh di server; atur firewall dan reverse proxy sesuai domain. Google OAuth production tetap memerlukan domain/HTTPS dan callback `/api/auth/callback/google`. Tidak ada publish port PostgreSQL ke host.
 
 Database memakai volume lokal pada manager. Untuk cluster multi-manager, pin service postgres ke satu node penyimpanan tertentu sebelum dipakai menyimpan data; jangan biarkan postgres berpindah node yang tidak memiliki volume yang sama. Volume dan service database lama tetap dipertahankan saat update stack. Update app memakai satu replika dan stop-first agar migrasi selesai sebelum versi baru menerima request.
+
+
+### Nginx Proxy Manager production
+
+Compose production menghubungkan app ke network eksternal `proxy` yang sudah dipakai container NPM. Pastikan network tersebut tersedia sebelum `up`. PostgreSQL Gravity hanya terhubung ke network internal Compose; app memakai hostname unik `gravity-db` agar tidak tertukar dengan container PostgreSQL lain pada network proxy.
+
+Proxy Host gravity.cloud: scheme http, forward hostname `gravity-compose-app-1`, forward port **3000** (port internal app). Port host 3001 hanya untuk akses host, bukan tujuan NPM dalam shared Docker network. Arahkan DNS ke server, terbitkan sertifikat SSL dari NPM, dan aktifkan Force SSL. Set AUTH_URL=https://gravity.cloud di environment server, authorized origin https://gravity.cloud serta callback https://gravity.cloud/api/auth/callback/google di Google Cloud. Setelah perubahan network Compose di-pull, jalankan kembali kombinasi Compose production + override volume lama; image tidak perlu dibangun ulang.

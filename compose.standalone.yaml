@@ -5,13 +5,16 @@ services:
     image: ghcr.io/hoseajavier/gravity:${IMAGE_TAG:-latest}
     restart: unless-stopped
     init: true
+    networks:
+      - default
+      - proxy
     depends_on:
       postgres:
         condition: service_healthy
     ports:
       - "${APP_BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-3000}:3000"
     environment:
-      DATABASE_URL: postgresql://gravity:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/gravity_catalog?schema=public
+      DATABASE_URL: postgresql://gravity:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@gravity-db:5432/gravity_catalog?schema=public
       AUTH_SECRET: ${AUTH_SECRET:?Set AUTH_SECRET}
       AUTH_URL: ${AUTH_URL:?Set public HTTPS AUTH_URL}
       AUTH_TRUST_HOST: "true"
@@ -29,6 +32,10 @@ services:
       retries: 3
   postgres:
     image: postgres:18
+    networks:
+      default:
+        aliases:
+          - gravity-db
     restart: unless-stopped
     environment:
       POSTGRES_DB: gravity_catalog
@@ -43,3 +50,8 @@ services:
       retries: 12
 volumes:
   gravity_data:
+
+networks:
+  proxy:
+    external: true
+    name: proxy
