@@ -1,0 +1,44 @@
+name: Build and publish Gravity image
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: gravity-image-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build image without production credentials
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          docker build --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$IMAGE:latest" -t "$IMAGE:$GITHUB_SHA" .
+      - name: Smoke test migrations, seed and application health
+        run: |
+          docker network create gravity-ci
+          docker run -d --network gravity-ci --name gravity-ci-db -e POSTGRES_DB=gravity_catalog -e POSTGRES_USER=gravity -e POSTGRES_PASSWORD=ci-only-password postgres:18
+          docker run -d --network gravity-ci --name gravity-ci-app -p 127.0.0.1:3177:3000 -e DATABASE_URL=postgresql://gravity:ci-only-password@gravity-ci-db:5432/gravity_catalog -e AUTH_SECRET=ci-only-secret-at-least-32-characters-long -e AUTH_URL=http://127.0.0.1:3177 -e SEED_DATABASE=true "$IMAGE:latest"
+          for attempt in $(seq 1 90); do
+            if curl --fail --silent http://127.0.0.1:3177/api/health; then exit 0; fi
+            sleep 2
+          done
+          docker logs gravity-ci-app
+          exit 1
+      - name: Log in to GitHub Container Registry
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Publish tested image
+        run: |
+          docker push "$IMAGE:latest"
+          docker push "$IMAGE:$GITHUB_SHA"
+      - name: Show application logs on failure
+        if: failure()
+        run: docker logs gravity-ci-app 2>/dev/null || true
