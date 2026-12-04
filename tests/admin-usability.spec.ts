@@ -1,0 +1,3 @@
+import {test,expect} from "@playwright/test";
+import {createTestAccount} from "./helpers/account";
+test("former admins see viewer navigation on mobile",async({page})=>{const account=await createTestAccount(page.context());try{await account.pool.query("UPDATE users SET role='ADMIN' WHERE id=$1",[account.id]);await page.setViewportSize({width:320,height:850});await page.goto("/profile");await expect(page.getByText("Akun penonton",{exact:true})).toBeVisible();await expect(page.getByRole("link",{name:"Tiket saya",exact:true}).first()).toBeVisible();await expect(page.getByRole("link",{name:/dashboard admin/i})).toHaveCount(0);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();}finally{await account.cleanup();}});

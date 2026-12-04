@@ -1,0 +1,204 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Category {
+  id       String    @id @default(cuid())
+  name     String    @unique
+  slug     String    @unique
+
+  @@map("categories")
+}
+
+model Movie {
+  id              String     @id @default(cuid())
+  tmdbId          Int?       @unique
+  catalogActive   Boolean    @default(false)
+  backdropUrl     String?
+  images          String[]   @default([])
+  cast            Json       @default("[]")
+  trailerUrl      String?
+  releaseDate     String?
+  originalLanguage String?
+  originalTitle   String?
+  tmdbSyncedAt    DateTime?
+  slug            String     @unique
+  title           String
+  tagline         String
+  synopsis        String     @db.Text
+  genre           String
+  durationMinutes Int
+  ageRating       String
+  director        String
+  posterUrl       String
+  accent          String     @default("#b71d29")
+  comingSoon      Boolean    @default(false)
+  featured        Boolean    @default(false)
+  watchlistedBy   Watchlist[]
+  showtimes       Showtime[]
+
+  @@map("movies")
+}
+
+model CatalogSync {
+  id String @id
+  syncedAt DateTime?
+  leaseUntil DateTime?
+  @@map("catalog_sync")
+}
+
+model Cinema {
+  id         String       @id @default(cuid())
+  slug       String       @unique
+  name       String
+  city       String
+  address    String
+  auditoriums Auditorium[]
+
+  @@map("cinemas")
+}
+
+model Auditorium {
+  id        String     @id @default(cuid())
+  name      String
+  cinemaId  String
+  cinema    Cinema     @relation(fields: [cinemaId], references: [id])
+  rows      Int        @default(6)
+  columns   Int        @default(10)
+  showtimes Showtime[]
+
+  @@unique([cinemaId, name])
+  @@map("auditoriums")
+}
+
+model Showtime {
+  id           String      @id @default(cuid())
+  movieId      String
+  movie        Movie       @relation(fields: [movieId], references: [id])
+  auditoriumId String
+  auditorium   Auditorium  @relation(fields: [auditoriumId], references: [id])
+  startsAt     DateTime
+  price        Int
+  bookings     Booking[]
+  holds        SeatHold[]
+  bookedSeats  BookedSeat[]
+
+  @@unique([auditoriumId, startsAt])
+  @@index([movieId, startsAt])
+  @@map("showtimes")
+}
+
+model Booking {
+  id           String       @id @default(cuid())
+  code         String       @unique
+  customerName String
+  customerEmail String?
+  userId       String?
+  user         User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+  showtimeId   String
+  showtime     Showtime     @relation(fields: [showtimeId], references: [id])
+  total        Int
+  isDemo       Boolean      @default(true)
+  cancelledAt  DateTime?
+  seatSnapshot String[]     @default([])
+  createdAt    DateTime     @default(now())
+  seats        BookedSeat[]
+
+  @@index([userId, createdAt])
+
+  @@map("bookings")
+}
+
+enum Role {
+  USER
+  ADMIN
+  SUPER_ADMIN
+}
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String    @unique
+  emailVerified DateTime?
+  image         String?
+  role          Role      @default(USER)
+  phone         String?
+  city          String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  accounts      Account[]
+  sessions      Session[]
+  watchlist     Watchlist[]
+  seatHolds     SeatHold[]
+  bookings      Booking[]
+
+  @@map("users")
+}
+
+model Account {
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+  user              User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([provider, providerAccountId])
+  @@map("accounts")
+}
+
+model Session {
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("sessions")
+}
+
+model BookedSeat {
+  id         String   @id @default(cuid())
+  seat       String
+  showtimeId String
+  showtime   Showtime @relation(fields: [showtimeId], references: [id])
+  bookingId  String
+  booking    Booking  @relation(fields: [bookingId], references: [id])
+
+  @@unique([showtimeId, seat])
+  @@map("booked_seats")
+}
+
+model Watchlist {
+  userId String
+  movieId String
+  createdAt DateTime @default(now())
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  movie Movie @relation(fields: [movieId], references: [id], onDelete: Cascade)
+  @@id([userId, movieId])
+  @@map("watchlist")
+}
+
+model SeatHold {
+  id String @id @default(cuid())
+  showtimeId String
+  userId String
+  seat String
+  expiresAt DateTime
+  showtime Showtime @relation(fields: [showtimeId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@unique([showtimeId, seat])
+  @@index([userId, showtimeId])
+  @@index([expiresAt])
+  @@map("seat_holds")
+}

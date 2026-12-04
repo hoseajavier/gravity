@@ -1,0 +1,17 @@
+node_modules
+.next
+.git
+.env
+.env.*
+.local
+.docker-local
+.agents
+.claude
+.codex
+.windsurf
+tests
+coverage
+*.log
+*.tsbuildinfo
+*.pem
+*.key

@@ -1,0 +1,106 @@
+import { createTestFilm } from "./helpers/film";
+import "dotenv/config";
+import { test, expect } from "@playwright/test";
+import { Pool } from "pg";
+import { createTestAccount } from "./helpers/account";
+
+const customerName = `QA Cinema ${Date.now()}`;
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+let film: Awaited<ReturnType<typeof createTestFilm>>;
+test.beforeEach(async()=>{film=await createTestFilm();});
+test.afterEach(async()=>{await film.cleanup();});
+let account: Awaited<ReturnType<typeof createTestAccount>> | undefined;
+
+test.afterAll(async () => {
+  await pool.query('DELETE FROM booked_seats WHERE "bookingId" IN (SELECT id FROM bookings WHERE "customerName" = $1)', [customerName]);
+  await pool.query('DELETE FROM bookings WHERE "customerName" = $1', [customerName]);
+  if (account) await account.cleanup();
+  await pool.end();
+});
+
+test("curtain, film discovery, and responsive layout", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.goto("/");
+  await expect(page.getByRole("heading", { level: 1, name: /./ })).toBeVisible();
+  const skipIntro=page.getByRole("button",{name:"Lewati intro"});
+  if(await skipIntro.isVisible())await skipIntro.click();
+  await expect(page.locator(".curtain-intro")).toHaveCount(0);
+  expect(await page.locator(".movie-card").count()).toBeGreaterThan(0);
+  await page.screenshot({ path: ".local/home-desktop.png", fullPage: true, animations: "disabled" });
+  await page.getByRole("tab", { name: /Segera tayang/ }).click();
+  expect(await page.locator(".movie-card").count()).toBeGreaterThan(0);
+  await page.getByRole("tab", { name: /Sedang tayang/ }).click();
+  await page.getByRole("textbox", { name: "Cari judul film" }).fill("QA Movie");
+  await expect(page.locator(".movie-card")).toHaveCount(1);
+  await expect(page.locator(".movie-card")).toContainText("QA Movie");
+  await page.getByRole("textbox", { name: "Cari judul film" }).fill("tidak-ada-film");
+  await expect(page.getByRole("heading", { name: "Belum ada film yang cocok." })).toBeVisible();
+  await page.getByRole("button", { name: /Reset pencarian/ }).click();
+  await page.getByRole("combobox", { name: "Filter genre" }).selectOption("Action");
+  expect(await page.locator(".movie-card").count()).toBeGreaterThan(0);
+  await page.getByRole("combobox", { name: "Filter genre" }).selectOption("Semua genre");
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.screenshot({ path: ".local/home-mobile.png", fullPage: true, animations: "disabled" });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy();
+  await page.setViewportSize({ width: 320, height: 720 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy();
+  await page.reload();
+  await expect(page.locator(".curtain-intro")).toHaveCount(0);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.getByRole("button", { name: /Buka tirai lagi/ }).click();
+  await expect(page.locator(".curtain-intro")).not.toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("book seats, persist ticket, and reject duplicate or invalid seats", async ({ page }) => {
+  account = await createTestAccount(page.context(), customerName);
+  await page.goto(`/films/${film.slug}`);
+  await page.getByRole("combobox", { name: "Pilih kota bioskop" }).selectOption("Jakarta");
+  const seatResponse = page.waitForResponse(response => /\/api\/showtimes\/[^/]+\/seats/.test(response.url()));
+  await page.locator(".time-buttons button").first().click();
+  const response = await seatResponse;
+  expect(response.ok()).toBeTruthy();
+  const showtimeId = response.url().split("/").at(-2)!;
+  const available = page.locator(".seat:not(:disabled)");
+  await expect(available.first()).toBeVisible();
+  const seatLabel = await available.first().getAttribute("aria-label");
+  const seat = seatLabel!.replace("Kursi ", "");
+  await available.first().click();
+  await expect(page.getByLabel("Nama pemesan")).toHaveValue(customerName);
+  await expect(page.getByLabel("Nama pemesan")).toHaveAttribute("readonly", "");
+  await expect(page.getByLabel("Email pemesan")).toHaveValue(account.email);
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy();
+  await page.screenshot({ path: ".local/booking-mobile.png", fullPage: true, animations: "disabled" });
+  let releaseBooking!: () => void;
+  const bookingGate = new Promise<void>(resolve => { releaseBooking = resolve; });
+  await page.route("**/api/bookings", async route => { await bookingGate; await route.continue(); });
+  await page.getByRole("button", { name: "Konfirmasi pemesanan" }).click();
+  await expect(page.locator(".booking-section").getByRole("status")).toContainText("Mengonfirmasi tiket...");
+  await expect(page.getByLabel("Nama pemesan")).toBeDisabled();
+  await expect(page.getByRole("combobox", { name: "Pilih kota bioskop" })).toBeDisabled();
+  releaseBooking();
+  await expect(page.getByRole("heading", { name: "Kursimu sudah menunggu." })).toBeVisible();
+  const duplicate = await page.request.post("/api/bookings", { data: { showtimeId, seats: [seat], customerName } });
+  expect(duplicate.status()).toBe(409);
+  const invalid = await page.request.post("/api/bookings", { data: { showtimeId, seats: ["Z99"], customerName } });
+  expect(invalid.status()).toBe(400);
+  const empty = await page.request.post("/api/bookings", { data: { showtimeId, seats: [], customerName } });
+  expect(empty.status()).toBe(400);
+  const seatsAfter = await page.request.get(`/api/showtimes/${showtimeId}/seats`);
+  expect((await seatsAfter.json()).seats).toContain(seat);
+  await page.getByRole("link", { name: "Lihat tiket saya" }).click();
+  await expect(page.locator(".ticket-paper")).toContainText("QA Movie");
+  await page.reload();
+  await expect(page.locator(".ticket-paper")).toContainText("QA Movie");
+
+  const current = (await seatsAfter.json()).seats as string[];
+  const raceSeat = ["F10", "F9", "F8", "F7"].find(value => !current.includes(value))!;
+  expect((await page.request.put(`/api/showtimes/${showtimeId}/holds`,{data:{seats:[raceSeat]}})).status()).toBe(200);
+  const race = await Promise.all([1,2].map(() => page.request.post("/api/bookings", { data: { showtimeId, seats: [raceSeat], customerName } })));
+  expect(race.map(item => item.status()).sort()).toEqual([201, 409]);
+  const count = await pool.query('SELECT COUNT(*)::int AS count FROM booked_seats WHERE "showtimeId"=$1 AND seat=$2', [showtimeId, raceSeat]);
+  expect(count.rows[0].count).toBe(1);
+});
+
